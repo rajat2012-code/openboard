@@ -19,6 +19,7 @@ import {
   FlipVertical2,
   Sparkles,
   Play,
+  Pause,
   RotateCcw,
   Target,
   Upload,
@@ -66,6 +67,7 @@ export const ReviewPage: React.FC = () => {
   const [orientation, setOrientation] = useState<PieceColor>('w');
   const [tab, setTab] = useState<'review' | 'moves' | 'retry'>('review');
   const [showBestArrow, setShowBestArrow] = useState(true);
+  const [autoPlaying, setAutoPlaying] = useState(false);
   const [retryState, setRetryState] = useState<{ status: 'idle' | 'wrong' | 'solved'; message: string }>({
     status: 'idle',
     message: '',
@@ -140,20 +142,58 @@ export const ReviewPage: React.FC = () => {
     }
   }, [navState.pgn]);
 
-  // Keyboard nav
+  // Keyboard nav + Spacebar toggles auto-play
   useEffect(() => {
     if (!review) return;
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.tagName === 'TEXTAREA' || (e.target as HTMLElement)?.tagName === 'INPUT') return;
-      if (e.key === 'ArrowLeft') setCurrentPly((p) => Math.max(0, p - 1));
-      else if (e.key === 'ArrowRight') setCurrentPly((p) => Math.min(review.moves.length, p + 1));
-      else if (e.key === 'Home') setCurrentPly(0);
-      else if (e.key === 'End') setCurrentPly(review.moves.length);
-      else if (e.key === 'f' || e.key === 'F') setOrientation((o) => (o === 'w' ? 'b' : 'w'));
+      if (e.key === 'ArrowLeft') {
+        setAutoPlaying(false);
+        setCurrentPly((p) => Math.max(0, p - 1));
+      } else if (e.key === 'ArrowRight') {
+        setAutoPlaying(false);
+        setCurrentPly((p) => Math.min(review.moves.length, p + 1));
+      } else if (e.key === 'Home') {
+        setAutoPlaying(false);
+        setCurrentPly(0);
+      } else if (e.key === 'End') {
+        setAutoPlaying(false);
+        setCurrentPly(review.moves.length);
+      } else if (e.key === ' ') {
+        e.preventDefault();
+        setAutoPlaying((prev) => {
+          if (!prev && currentPly >= review.moves.length) setCurrentPly(0);
+          return !prev;
+        });
+      } else if (e.key === 'f' || e.key === 'F') setOrientation((o) => (o === 'w' ? 'b' : 'w'));
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [review]);
+  }, [review, currentPly]);
+
+  // Continuous Auto-Play with comfortable 1.4s pause between moves so every move is easy to absorb
+  useEffect(() => {
+    if (!autoPlaying || !review) return;
+    if (currentPly >= review.moves.length) {
+      setAutoPlaying(false);
+      return;
+    }
+    const timer = setTimeout(() => {
+      setCurrentPly((p) => {
+        const next = Math.min(review.moves.length, p + 1);
+        const mv = review.moves[next - 1];
+        if (mv) {
+          if (mv.san.includes('#') || mv.san.includes('+')) soundEngine.play('check');
+          else if (mv.san.includes('x')) soundEngine.play('capture');
+          else if (mv.san === 'O-O' || mv.san === 'O-O-O') soundEngine.play('castle');
+          else soundEngine.play('move');
+        }
+        if (next >= review.moves.length) setAutoPlaying(false);
+        return next;
+      });
+    }, 1400);
+    return () => clearTimeout(timer);
+  }, [autoPlaying, review, currentPly]);
 
   const activeMove = review && currentPly > 0 ? review.moves[currentPly - 1] : null;
   const displayFen =
@@ -790,23 +830,55 @@ export const ReviewPage: React.FC = () => {
 
           {/* Playback Controls */}
           <div className="p-2.5 border-t border-white/10 bg-[#21201d] grid grid-cols-5 gap-1.5">
-            <button onClick={() => setCurrentPly(0)} className="btn-cb-secondary py-2 flex justify-center" title="Start">
+            <button
+              onClick={() => {
+                setAutoPlaying(false);
+                setCurrentPly(0);
+              }}
+              className="btn-cb-secondary py-2 flex justify-center"
+              title="Start"
+            >
               <ChevronsLeft className="w-4 h-4" />
             </button>
-            <button onClick={() => setCurrentPly((p) => Math.max(0, p - 1))} className="btn-cb-secondary py-2 flex justify-center" title="Previous">
+            <button
+              onClick={() => {
+                setAutoPlaying(false);
+                setCurrentPly((p) => Math.max(0, p - 1));
+              }}
+              className="btn-cb-secondary py-2 flex justify-center"
+              title="Previous move"
+            >
               <ChevronLeft className="w-4 h-4" />
             </button>
             <button
-              onClick={() => setCurrentPly((p) => (p >= review.moves.length ? 0 : p + 1))}
+              onClick={() => {
+                if (autoPlaying) {
+                  setAutoPlaying(false);
+                } else {
+                  if (currentPly >= review.moves.length) setCurrentPly(0);
+                  setAutoPlaying(true);
+                }
+              }}
               className="btn-cb-green py-2 flex justify-center"
-              title="Next"
+              title={autoPlaying ? 'Pause auto-play (Space)' : 'Auto-play moves (Space)'}
             >
-              <Play className="w-4 h-4" />
+              {autoPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4" />}
             </button>
-            <button onClick={() => setCurrentPly((p) => Math.min(review.moves.length, p + 1))} className="btn-cb-secondary py-2 flex justify-center" title="Next">
+            <button
+              onClick={() => {
+                setAutoPlaying(false);
+                setCurrentPly((p) => Math.min(review.moves.length, p + 1));
+              }}
+              className="btn-cb-secondary py-2 flex justify-center"
+              title="Next move"
+            >
               <ChevronRight className="w-4 h-4" />
             </button>
-            <button onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))} className="btn-cb-secondary py-2 flex justify-center" title="Flip board">
+            <button
+              onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}
+              className="btn-cb-secondary py-2 flex justify-center"
+              title="Flip board"
+            >
               <FlipVertical2 className="w-4 h-4" />
             </button>
           </div>

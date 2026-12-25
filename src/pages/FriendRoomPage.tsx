@@ -1,5 +1,6 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
+import { Chess } from 'chess.js';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   Copy,
@@ -23,6 +24,7 @@ import { PlayerBar } from '../components/board/PlayerBar';
 import { EvalBar } from '../components/board/EvalBar';
 import { soundEngine } from '../services/sound';
 import { enginePool } from '../engine/stockfishWorker';
+import { renderFigurineSan } from '../utils/figurine';
 import { EvalScore, PieceColor } from '../types';
 
 export const FriendRoomPage: React.FC = () => {
@@ -41,8 +43,22 @@ export const FriendRoomPage: React.FC = () => {
   const [premove, setPremove] = useState<{ from: string; to: string; promotion?: string } | null>(null);
   const [showSpecEval, setShowSpecEval] = useState(false);
   const [evalScore, setEvalScore] = useState<EvalScore>({ type: 'cp', value: 0 });
+
+  // Optimistic local state eliminates ANY snap-back or network lag on move!
+  const [optimistic, setOptimistic] = useState<{
+    fen: string;
+    from: string;
+    to: string;
+    san: string;
+    color: PieceColor;
+    moveCount: number;
+  } | null>(null);
+
   const chatEndRef = useRef<HTMLDivElement>(null);
+  const movesEndRef = useRef<HTMLDivElement>(null);
   const savedFinishedRef = useRef(false);
+  const roleRef = useRef(role);
+  roleRef.current = role;
 
   const shareUrl = `${window.location.origin}/play/friend/${roomId.toUpperCase()}`;
 
@@ -70,10 +86,10 @@ export const FriendRoomPage: React.FC = () => {
             setToken(res.token);
           }
           setRole(res.role);
-          if (res.role === 'b') setOrientation('b');
-          else setOrientation('w');
+          setOrientation(res.role === 'b' ? 'b' : 'w');
           setRoom(res.state);
           setLiveClocks(res.state.clocks);
+          setOptimistic(null);
           setError(null);
         }
       );
@@ -82,24 +98,35 @@ export const FriendRoomPage: React.FC = () => {
     const onState = (next: any) => {
       setRoom(next);
       setLiveClocks(next.clocks);
+      // Clear optimistic state as soon as the server catches up or game ends
+      setOptimistic((prev) => {
+        if (!prev) return null;
+        if (next.status === 'finished' || next.moves.length >= prev.moveCount) return null;
+        return prev;
+      });
       if (next.status === 'finished') setPremove(null);
     };
 
     const onRole = (nextRole: 'w' | 'b' | 'spectator') => {
       setRole(nextRole);
-      if (nextRole === 'b') setOrientation('b');
-      else if (nextRole === 'w') setOrientation('w');
+      setOrientation(nextRole === 'b' ? 'b' : 'w');
       setPremove(null);
+      setOptimistic(null);
       soundEngine.play('game-start');
       notify(`Rematch started! You are now playing as ${nextRole === 'w' ? 'White' : 'Black'}.`, 'info');
     };
 
+    // Only play remote SFX for the opponent's/spectator's moves (your own move plays instantly!)
     const onMoveSfx = (info: any) => {
-      if (info.check) soundEngine.play('check');
-      else if (info.promotion) soundEngine.play('promote');
-      else if (info.castle) soundEngine.play('castle');
-      else if (info.captured) soundEngine.play('capture');
-      else soundEngine.play('move');
+      setOptimistic((prev) => {
+        if (prev && prev.san === info.san) return prev;
+        if (info.check) soundEngine.play('check');
+        else if (info.promotion) soundEngine.play('promote');
+        else if (info.castle) soundEngine.play('castle');
+        else if (info.captured) soundEngine.play('capture');
+        else soundEngine.play('move');
+        return prev;
+      });
     };
 
     socket.on('room:state', onState);
@@ -115,17 +142,20 @@ export const FriendRoomPage: React.FC = () => {
     };
   }, [roomId]);
 
-  // Smooth local clock ticking between server updates
+  // Smart clock ticking: 1000ms normally (10x fewer re-renders -> silky smooth!), 100ms only in time scramble (<20s)
   useEffect(() => {
     if (!room || room.status !== 'active' || room.settings.baseMs === 0 || room.moves.length === 0) return;
+    const activeTurn: PieceColor = optimistic ? (optimistic.color === 'w' ? 'b' : 'w') : room.turn;
+    const activeRemaining = liveClocks[activeTurn] ?? 0;
+    const step = activeRemaining < 20000 ? 100 : 1000;
     const t = setInterval(() => {
       setLiveClocks((prev) => ({
         ...prev,
-        [room.turn]: Math.max(0, prev[room.turn] - 100),
+        [activeTurn]: Math.max(0, prev[activeTurn] - step),
       }));
-    }, 100);
+    }, step);
     return () => clearInterval(t);
-  }, [room?.status, room?.turn, room?.moves?.length, room?.settings?.baseMs]);
+  }, [room?.status, room?.turn, room?.moves?.length, room?.settings?.baseMs, optimistic?.color, liveClocks.w < 20000, liveClocks.b < 20000]);
 
   // Auto-save finished friend game
   useEffect(() => {
@@ -164,35 +194,98 @@ export const FriendRoomPage: React.FC = () => {
     }
   }, [room?.status]);
 
-  // Execute premove on turn
+  const displayFen = optimistic?.fen || room?.fen || 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1';
+  const displayTurn: PieceColor = optimistic
+    ? optimistic.color === 'w'
+      ? 'b'
+      : 'w'
+    : room?.turn || 'w';
+
+  const handleMove = useCallback(
+    (move: { from: string; to: string; promotion?: string }) => {
+      if (roleRef.current === 'spectator' || !room || room.status !== 'active') return false;
+      if (displayTurn !== roleRef.current) return false;
+
+      // Validate and apply IMMEDIATELY (optimistic) so the piece NEVER snaps back or lags!
+      let mv: any = null;
+      let nextFen = '';
+      try {
+        const localChess = new Chess(displayFen);
+        mv = localChess.move({
+          from: move.from as any,
+          to: move.to as any,
+          promotion: (move.promotion || 'q') as any,
+        });
+        if (!mv) {
+          soundEngine.play('illegal');
+          return false;
+        }
+        nextFen = localChess.fen();
+        if (localChess.inCheck()) soundEngine.play('check');
+        else if (mv.promotion) soundEngine.play('promote');
+        else if (mv.flags.includes('k') || mv.flags.includes('q')) soundEngine.play('castle');
+        else if (mv.captured) soundEngine.play('capture');
+        else soundEngine.play('move');
+      } catch {
+        soundEngine.play('illegal');
+        return false;
+      }
+
+      const expectedCount = (room.moves?.length || 0) + 1;
+      setOptimistic({
+        fen: nextFen,
+        from: mv.from,
+        to: mv.to,
+        san: mv.san,
+        color: mv.color,
+        moveCount: expectedCount,
+      });
+
+      getSocket().emit('room:move', { roomId: room.id, token, ...move }, (res: any) => {
+        if (!res?.ok) {
+          // Server rejected -> roll back cleanly
+          setOptimistic(null);
+          soundEngine.play('illegal');
+        }
+      });
+      return true;
+    },
+    [displayFen, displayTurn, room, token]
+  );
+
+  // Execute premove cleanly when turn arrives
   useEffect(() => {
-    if (room?.status === 'active' && role !== 'spectator' && room.turn === role && premove) {
+    if (room?.status === 'active' && role !== 'spectator' && displayTurn === role && premove) {
       const pm = premove;
       setPremove(null);
       handleMove(pm);
     }
-  }, [room?.turn]);
+  }, [room?.status, role, displayTurn, premove, handleMove]);
 
   // Spectator eval bar update
   useEffect(() => {
-    if (role === 'spectator' && showSpecEval && room?.fen) {
-      enginePool.analysis.analyze({ fen: room.fen, depth: 9, multipv: 1 }).then((res) => {
+    if (role === 'spectator' && showSpecEval && displayFen) {
+      enginePool.analysis.analyze({ fen: displayFen, depth: 9, multipv: 1 }).then((res) => {
         if (res.lines[0]?.score) setEvalScore(res.lines[0].score);
       });
     }
-  }, [role, showSpecEval, room?.fen]);
+  }, [role, showSpecEval, displayFen]);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [room?.chat?.length]);
 
-  const handleMove = (move: { from: string; to: string; promotion?: string }) => {
-    if (role === 'spectator' || !room) return false;
-    getSocket().emit('room:move', { roomId: room.id, token, ...move }, (res: any) => {
-      if (!res?.ok && res?.error) soundEngine.play('illegal');
-    });
-    return true;
-  };
+  const combinedMoves = useMemo(() => {
+    const base = room?.moves || [];
+    if (optimistic && base.length < optimistic.moveCount) {
+      return [...base, { san: optimistic.san, from: optimistic.from, to: optimistic.to, color: optimistic.color }];
+    }
+    return base;
+  }, [room?.moves, optimistic]);
+
+  useEffect(() => {
+    movesEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+  }, [combinedMoves.length]);
 
   const sendChat = (e: React.FormEvent) => {
     e.preventDefault();
@@ -237,10 +330,10 @@ export const FriendRoomPage: React.FC = () => {
   const bottomColor: PieceColor = orientation;
   const topPlayer = topColor === 'w' ? room.white : room.black;
   const bottomPlayer = bottomColor === 'w' ? room.white : room.black;
-  const lastMv = room.moves[room.moves.length - 1] || null;
+  const lastMv = combinedMoves[combinedMoves.length - 1] || null;
   const movePairs = [];
-  for (let i = 0; i < room.moves.length; i += 2) {
-    movePairs.push({ num: Math.floor(i / 2) + 1, w: room.moves[i], b: room.moves[i + 1] });
+  for (let i = 0; i < combinedMoves.length; i += 2) {
+    movePairs.push({ num: Math.floor(i / 2) + 1, w: combinedMoves[i], b: combinedMoves[i + 1] });
   }
 
   const openReview = () => {
@@ -265,10 +358,10 @@ export const FriendRoomPage: React.FC = () => {
             name={topPlayer?.name || 'Waiting for opponent…'}
             rating={topPlayer?.rating}
             color={topColor}
-            fen={room.fen}
+            fen={displayFen}
             pieceSet={settings.pieceSet}
             timeMs={room.settings.baseMs > 0 ? liveClocks[topColor] : null}
-            isTurn={room.status === 'active' && room.turn === topColor}
+            isTurn={room.status === 'active' && displayTurn === topColor}
             connected={topPlayer?.connected}
             lowTimeWarning={settings.lowTimeWarning}
           />
@@ -279,7 +372,7 @@ export const FriendRoomPage: React.FC = () => {
             )}
             <div className="flex-1 min-w-0">
               <ChessBoard
-                fen={room.fen}
+                fen={displayFen}
                 orientation={orientation}
                 settings={settings}
                 interactive={room.status === 'active' && role !== 'spectator'}
@@ -296,24 +389,27 @@ export const FriendRoomPage: React.FC = () => {
             name={bottomPlayer?.name || 'Waiting for opponent…'}
             rating={bottomPlayer?.rating}
             color={bottomColor}
-            fen={room.fen}
+            fen={displayFen}
             pieceSet={settings.pieceSet}
             timeMs={room.settings.baseMs > 0 ? liveClocks[bottomColor] : null}
-            isTurn={room.status === 'active' && room.turn === bottomColor}
+            isTurn={room.status === 'active' && displayTurn === bottomColor}
             connected={bottomPlayer?.connected}
             lowTimeWarning={settings.lowTimeWarning}
           />
         </div>
 
         {/* Right Panel */}
-        <div className="lg:col-span-5 xl:col-span-4 bg-[var(--bg-surface)] border border-[var(--border-color)] rounded-2xl shadow-xl overflow-hidden flex flex-col h-[580px] lg:h-[680px]">
-          <div className="px-4 py-3 bg-[var(--bg-panel)] border-b border-[var(--border-color)] flex items-center justify-between">
+        <div className="lg:col-span-5 xl:col-span-4 bg-[#262522] border border-white/10 rounded-xl shadow-2xl overflow-hidden flex flex-col h-[580px] lg:h-[680px]">
+          <div className="px-4 py-3 bg-[#21201d] border-b border-white/10 flex items-center justify-between">
             <div>
               <div className="text-xs font-extrabold uppercase text-[#81b64c] tracking-wider flex items-center gap-1.5">
                 <Share2 className="w-3.5 h-3.5" /> Room {room.id} • {room.settings.timeControlLabel}
               </div>
-              <div className="text-[11px] text-[var(--text-muted)]">
-                You are: <strong className="text-[var(--text-primary)]">{role === 'w' ? 'White' : role === 'b' ? 'Black' : 'Spectator'}</strong>
+              <div className="text-[11px] text-[#989795]">
+                You are:{' '}
+                <strong className="text-white">
+                  {role === 'w' ? 'White' : role === 'b' ? 'Black' : 'Spectator'}
+                </strong>
                 {room.spectatorCount > 0 ? ` • ${room.spectatorCount} watching` : ''}
               </div>
             </div>
@@ -321,7 +417,7 @@ export const FriendRoomPage: React.FC = () => {
               <button
                 onClick={() => setShowSpecEval((v) => !v)}
                 className={`px-2 py-1 rounded text-[11px] font-bold flex items-center gap-1 ${
-                  showSpecEval ? 'bg-[#81b64c] text-white' : 'bg-[var(--bg-card)] text-[var(--text-muted)]'
+                  showSpecEval ? 'bg-[#81b64c] text-white' : 'bg-[#2c2a27] text-[#989795]'
                 }`}
               >
                 <Eye className="w-3 h-3" /> Eval
@@ -329,9 +425,8 @@ export const FriendRoomPage: React.FC = () => {
             )}
           </div>
 
-          {/* Waiting Share Link + QR */}
           {room.status === 'waiting' && (
-            <div className="p-4 border-b border-[var(--border-color)] bg-[#81b64c]/10 space-y-3 text-center">
+            <div className="p-4 border-b border-white/10 bg-[#81b64c]/10 space-y-3 text-center">
               <div className="font-extrabold text-sm">Share this link with a friend to start!</div>
               <div className="flex justify-center">
                 <div className="bg-white p-2.5 rounded-xl shadow">
@@ -342,7 +437,7 @@ export const FriendRoomPage: React.FC = () => {
                 <input
                   readOnly
                   value={shareUrl}
-                  className="flex-1 text-xs font-mono px-2.5 py-2 rounded-lg bg-[var(--bg-panel)] border border-[var(--border-color)] truncate"
+                  className="flex-1 text-xs font-mono px-2.5 py-2 rounded-lg bg-[#21201d] border border-white/10 truncate"
                 />
                 <button onClick={copyLink} className="btn-cb-green px-3 py-2 text-xs flex items-center gap-1">
                   {copied ? <Check className="w-4 h-4" /> : <Copy className="w-4 h-4" />}
@@ -352,7 +447,6 @@ export const FriendRoomPage: React.FC = () => {
             </div>
           )}
 
-          {/* Game Over Banner */}
           {room.status === 'finished' && (
             <div className="p-4 bg-[#81b64c]/15 border-b border-[#81b64c]/30 space-y-2.5">
               <div className="font-black text-base">
@@ -388,7 +482,7 @@ export const FriendRoomPage: React.FC = () => {
                     navigator.clipboard.writeText(room.pgn);
                     notify('Game PGN copied — share it so anyone can review!', 'success');
                   }}
-                  className="w-full py-1.5 rounded-lg text-[11px] font-bold bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] flex items-center justify-center gap-1.5"
+                  className="w-full py-1.5 rounded-lg text-[11px] font-bold bg-[#2c2a27] hover:bg-[#3c3a37] border border-white/10 flex items-center justify-center gap-1.5"
                 >
                   <Copy className="w-3 h-3" /> Copy PGN for Sharing Review
                 </button>
@@ -396,7 +490,6 @@ export const FriendRoomPage: React.FC = () => {
             </div>
           )}
 
-          {/* Incoming Draw / Takeback Prompts */}
           {role !== 'spectator' && room.drawOffer && room.drawOffer !== role && room.status === 'active' && (
             <div className="px-4 py-2.5 bg-amber-500/20 border-b border-amber-500/30 flex items-center justify-between text-xs font-bold">
               <span>Opponent offered a draw</span>
@@ -409,7 +502,7 @@ export const FriendRoomPage: React.FC = () => {
                 </button>
                 <button
                   onClick={() => getSocket().emit('room:draw-decline', { roomId: room.id, token })}
-                  className="px-2.5 py-1 rounded bg-[var(--bg-card)]"
+                  className="px-2.5 py-1 rounded bg-[#2c2a27]"
                 >
                   Decline
                 </button>
@@ -428,7 +521,7 @@ export const FriendRoomPage: React.FC = () => {
                 </button>
                 <button
                   onClick={() => getSocket().emit('room:takeback-decline', { roomId: room.id, token })}
-                  className="px-2.5 py-1 rounded bg-[var(--bg-card)]"
+                  className="px-2.5 py-1 rounded bg-[#2c2a27]"
                 >
                   Decline
                 </button>
@@ -436,19 +529,29 @@ export const FriendRoomPage: React.FC = () => {
             </div>
           )}
 
-          {/* Move list (compact) */}
-          <div className="h-36 overflow-y-auto px-3 py-2 border-b border-[var(--border-color)] font-mono text-xs">
+          {/* Alternating Figurine Move list */}
+          <div className="h-44 overflow-y-auto border-b border-white/10 text-[13px]">
             {movePairs.length === 0 ? (
-              <div className="text-[var(--text-muted)] text-center py-6">No moves yet.</div>
+              <div className="text-[#989795] text-xs text-center py-10">No moves yet.</div>
             ) : (
-              movePairs.map((pair) => (
-                <div key={pair.num} className="grid grid-cols-12 py-0.5">
-                  <span className="col-span-2 text-[var(--text-muted)]">{pair.num}.</span>
-                  <span className="col-span-5 font-bold">{pair.w?.san}</span>
-                  <span className="col-span-5 font-bold text-[var(--text-secondary)]">{pair.b?.san || ''}</span>
+              movePairs.map((pair, idx) => (
+                <div
+                  key={pair.num}
+                  className={`grid grid-cols-12 items-center px-3 py-1 ${
+                    idx % 2 === 1 ? 'bg-[#2b2926]' : 'bg-[#262522]'
+                  }`}
+                >
+                  <span className="col-span-2 text-xs text-[#989795] font-semibold">{pair.num}.</span>
+                  <span className="col-span-5 font-bold text-[#f1f0ec]">
+                    {renderFigurineSan(pair.w?.san, 'w')}
+                  </span>
+                  <span className="col-span-5 font-bold text-[#e2e1de]">
+                    {pair.b ? renderFigurineSan(pair.b?.san, 'b') : ''}
+                  </span>
                 </div>
               ))
             )}
+            <div ref={movesEndRef} />
           </div>
 
           {/* Live Chat */}
@@ -456,7 +559,7 @@ export const FriendRoomPage: React.FC = () => {
             {room.chat?.map((msg: any) => (
               <div
                 key={msg.id}
-                className={msg.role === 'system' ? 'text-[var(--text-muted)] italic text-center py-0.5' : ''}
+                className={msg.role === 'system' ? 'text-[#989795] italic text-center py-0.5' : ''}
               >
                 {msg.role !== 'system' && (
                   <strong className="text-[#81b64c] mr-1.5">{msg.sender}:</strong>
@@ -468,12 +571,12 @@ export const FriendRoomPage: React.FC = () => {
           </div>
 
           {room.settings.allowChat && (
-            <form onSubmit={sendChat} className="px-3 py-2 border-t border-[var(--border-color)] flex gap-2">
+            <form onSubmit={sendChat} className="px-3 py-2 border-t border-white/10 flex gap-2">
               <input
                 value={chatInput}
                 onChange={(e) => setChatInput(e.target.value)}
                 placeholder="Say hi or send GG…"
-                className="flex-1 px-3 py-2 rounded-lg text-xs bg-[var(--bg-panel)] border border-[var(--border-color)] focus:outline-none focus:ring-1 focus:ring-[#81b64c]"
+                className="flex-1 px-3 py-2 rounded-lg text-xs bg-[#21201d] border border-white/10 focus:outline-none focus:ring-1 focus:ring-[#81b64c]"
               />
               <button type="submit" className="btn-cb-secondary px-3 py-2">
                 <Send className="w-3.5 h-3.5" />
@@ -482,7 +585,7 @@ export const FriendRoomPage: React.FC = () => {
           )}
 
           {/* Controls */}
-          <div className="p-2.5 border-t border-[var(--border-color)] bg-[var(--bg-panel)] grid grid-cols-4 gap-1.5">
+          <div className="p-2.5 border-t border-white/10 bg-[#21201d] grid grid-cols-4 gap-1.5">
             <button
               disabled={role === 'spectator' || room.status !== 'active' || !room.settings.allowTakebacks}
               onClick={() => getSocket().emit('room:takeback-request', { roomId: room.id, token })}
