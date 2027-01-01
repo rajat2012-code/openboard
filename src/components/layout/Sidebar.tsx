@@ -15,6 +15,7 @@ import {
   Menu,
   X,
   UserCircle2,
+  Minimize2,
 } from 'lucide-react';
 import { OpenBoardLogo } from './OpenBoardLogo';
 import { useApp } from '../../context/AppContext';
@@ -33,8 +34,20 @@ const NAV_ITEMS = [
 ];
 
 export const Sidebar: React.FC = () => {
-  const { connectedAccount, setConnectModalOpen } = useApp();
+  const { connectedAccount, setConnectModalOpen, focusMode, setFocusMode } = useApp();
   const [mobileOpen, setMobileOpen] = useState(false);
+
+  if (focusMode) {
+    return (
+      <button
+        onClick={() => setFocusMode(false)}
+        className="fixed top-3 right-3 z-50 px-3 py-1.5 rounded-full bg-[#262522]/90 hover:bg-[#3c3a37] text-white/90 text-xs font-bold border border-white/15 shadow-xl backdrop-blur flex items-center gap-1.5 transition-all"
+        title="Exit Focus Mode"
+      >
+        <Minimize2 className="w-3.5 h-3.5 text-[#81b64c]" /> Exit Focus
+      </button>
+    );
+  }
 
   const renderLinks = (onClick?: () => void) => (
     <nav className="flex-1 px-2.5 py-2 space-y-0.5 overflow-y-auto">

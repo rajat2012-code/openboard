@@ -14,6 +14,20 @@ import { ClassificationBadge } from './ClassificationBadge';
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'];
 const RANKS = ['8', '7', '6', '5', '4', '3', '2', '1'];
 
+/**
+ * Classification-tinted last-move square highlights so Book moves tint warm brown,
+ * Blunders tint crimson red, Brilliants glow aqua-teal, Mistakes warm orange, etc.
+ */
+const CLASS_HIGHLIGHT: Partial<Record<MoveClassification, { light: string; dark: string; glow?: string }>> = {
+  brilliant: { light: '#7adcd6', dark: '#2da8a1', glow: 'rgba(27,172,166,0.55)' },
+  great: { light: '#99c2e3', dark: '#5c8bb0' },
+  book: { light: '#d6b692', dark: '#a67f58' },
+  inaccuracy: { light: '#f8e083', dark: '#d6b332' },
+  mistake: { light: '#f5b874', dark: '#cf822b' },
+  miss: { light: '#f6a296', dark: '#cf6457' },
+  blunder: { light: '#f28b86', dark: '#c94540', glow: 'rgba(202,52,49,0.5)' },
+};
+
 interface Props {
   fen: string;
   orientation?: PieceColor;
@@ -76,6 +90,24 @@ export const ChessBoard: React.FC<Props> = ({
     isPremove?: boolean;
   } | null>(null);
 
+  // Smooth GPU-accelerated piece slide animation when `lastMove` changes
+  const [slideAnim, setSlideAnim] = useState<{
+    to: string;
+    dx: number;
+    dy: number;
+    active: boolean;
+  } | null>(null);
+  const prevLastMoveRef = useRef<string>('');
+
+  const animDurationMs =
+    settings.animationSpeed === 'none'
+      ? 0
+      : settings.animationSpeed === 'fast'
+      ? 110
+      : settings.animationSpeed === 'slow'
+      ? 260
+      : 165;
+
   const chess = useMemo(() => {
     try {
       return new Chess(fen);
@@ -83,6 +115,40 @@ export const ChessBoard: React.FC<Props> = ({
       return new Chess();
     }
   }, [fen]);
+
+  useEffect(() => {
+    if (!lastMove || animDurationMs === 0) {
+      prevLastMoveRef.current = '';
+      setSlideAnim(null);
+      return;
+    }
+    const key = `${fen}|${lastMove.from}-${lastMove.to}`;
+    if (key === prevLastMoveRef.current) return;
+    prevLastMoveRef.current = key;
+
+    const fromF = FILES.indexOf(lastMove.from[0]);
+    const fromR = RANKS.indexOf(lastMove.from[1]);
+    const toF = FILES.indexOf(lastMove.to[0]);
+    const toR = RANKS.indexOf(lastMove.to[1]);
+    if (fromF < 0 || fromR < 0 || toF < 0 || toR < 0) return;
+
+    const dir = orientation === 'w' ? 1 : -1;
+    const dx = (fromF - toF) * 100 * dir;
+    const dy = (fromR - toR) * 100 * dir;
+
+    setSlideAnim({ to: lastMove.to, dx, dy, active: false });
+    const raf1 = requestAnimationFrame(() => {
+      const raf2 = requestAnimationFrame(() => {
+        setSlideAnim((prev) => (prev && prev.to === lastMove.to ? { ...prev, active: true } : prev));
+      });
+      return () => cancelAnimationFrame(raf2);
+    });
+    const clearTimer = setTimeout(() => setSlideAnim(null), animDurationMs + 30);
+    return () => {
+      cancelAnimationFrame(raf1);
+      clearTimeout(clearTimer);
+    };
+  }, [fen, lastMove?.from, lastMove?.to, orientation, animDurationMs]);
 
   // Clear user drawings when position changes sharply
   useEffect(() => {
@@ -339,7 +405,7 @@ export const ChessBoard: React.FC<Props> = ({
         <div
           ref={boardRef}
           onContextMenu={(e) => e.preventDefault()}
-          className={`relative aspect-square w-full rounded overflow-hidden shadow-2xl border border-black/30 touch-none ${getTextureClass()}`}
+          className={`relative aspect-square w-full rounded-[6px] overflow-hidden shadow-[0_18px_48px_rgba(0,0,0,0.48)] border border-black/35 touch-none ${getTextureClass()}`}
         >
           {/* 8x8 Grid */}
           <div className="grid grid-cols-8 grid-rows-8 w-full h-full">
@@ -357,8 +423,21 @@ export const ChessBoard: React.FC<Props> = ({
                 const extHl = externalHighlightMap.get(sq);
                 const userHl = userHighlights.get(sq);
 
+                const classHl =
+                  isLast && moveBadge?.classification
+                    ? CLASS_HIGHLIGHT[moveBadge.classification]
+                    : undefined;
+
                 let bg = isLight ? theme.light : theme.dark;
-                if (isLast || isSelected) {
+                if (isLast) {
+                  bg = classHl
+                    ? isLight
+                      ? classHl.light
+                      : classHl.dark
+                    : isLight
+                    ? theme.highlightLight
+                    : theme.highlightDark;
+                } else if (isSelected) {
                   bg = isLight ? theme.highlightLight : theme.highlightDark;
                 }
                 if (isPremove) {
@@ -376,8 +455,14 @@ export const ChessBoard: React.FC<Props> = ({
                     key={sq}
                     onPointerDown={(e) => handlePointerDown(e, sq)}
                     onPointerUp={(e) => handlePointerUp(e, sq)}
-                    style={{ backgroundColor: bg }}
-                    className="relative flex items-center justify-center cursor-pointer"
+                    style={{
+                      backgroundColor: bg,
+                      boxShadow:
+                        isLast && lastMove?.to === sq && classHl?.glow
+                          ? `inset 0 0 18px ${classHl.glow}`
+                          : undefined,
+                    }}
+                    className="relative flex items-center justify-center cursor-pointer transition-colors duration-200"
                   >
                     {/* Check radial glow */}
                     {isCheck && (
@@ -422,28 +507,48 @@ export const ChessBoard: React.FC<Props> = ({
                       </span>
                     )}
 
-                    {/* Piece */}
+                    {/* Piece with smooth GPU slide animation */}
                     {piece && !isBeingDragged && (
-                      <ChessPiece
-                        type={piece.type}
-                        color={piece.color}
-                        pieceSet={settings.pieceSet}
-                        className="w-[88%] h-[88%] z-10"
-                      />
+                      <div
+                        className={`w-[88%] h-[88%] z-10 flex items-center justify-center ${
+                          interactive ? 'cursor-grab active:cursor-grabbing' : ''
+                        }`}
+                        style={
+                          slideAnim && slideAnim.to === sq
+                            ? {
+                                transform: slideAnim.active
+                                  ? 'translate3d(0%, 0%, 0)'
+                                  : `translate3d(${slideAnim.dx}%, ${slideAnim.dy}%, 0)`,
+                                transition: slideAnim.active
+                                  ? `transform ${animDurationMs}ms cubic-bezier(0.22, 1, 0.36, 1)`
+                                  : 'none',
+                                willChange: 'transform',
+                                zIndex: 25,
+                              }
+                            : undefined
+                        }
+                      >
+                        <ChessPiece
+                          type={piece.type}
+                          color={piece.color}
+                          pieceSet={settings.pieceSet}
+                          className="w-full h-full"
+                        />
+                      </div>
                     )}
 
-                    {/* Legal move indicator */}
+                    {/* Crisp translucent legal move dot / capture ring */}
                     {legalInfo && !legalInfo.isCapture && (
-                      <div className="absolute w-[30%] h-[30%] rounded-full bg-black/20 pointer-events-none z-20" />
+                      <div className="absolute w-[31%] h-[31%] rounded-full bg-black/15 pointer-events-none z-20" />
                     )}
                     {legalInfo && legalInfo.isCapture && (
-                      <div className="absolute inset-[6%] rounded-full border-[5px] border-black/20 pointer-events-none z-20" />
+                      <div className="absolute inset-[5%] rounded-full border-[5.5px] border-black/15 pointer-events-none z-20" />
                     )}
 
-                    {/* Move Classification Badge pinned on target square */}
+                    {/* Move Classification Badge — bold, crisp & proportional to square size */}
                     {showBadge && (
-                      <div className="absolute -top-1 -right-1 z-30 animate-badge-pop pointer-events-none">
-                        <ClassificationBadge classification={moveBadge.classification} size="md" />
+                      <div className="absolute -top-[5%] -right-[5%] w-[38%] h-[38%] min-w-[24px] min-h-[24px] max-w-[40px] max-h-[40px] z-30 animate-badge-pop pointer-events-none">
+                        <ClassificationBadge classification={moveBadge.classification} size="fill" />
                       </div>
                     )}
                   </div>

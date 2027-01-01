@@ -14,6 +14,8 @@ import {
   RefreshCw,
   Sparkles,
   Share2,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { BOTS, createCustomBot } from '../data/bots';
 import { useApp } from '../context/AppContext';
@@ -58,6 +60,8 @@ export const BotGamePage: React.FC = () => {
     savePlayedGame,
     updateProgress,
     notify,
+    focusMode,
+    toggleFocusMode,
   } = useApp();
 
   const bot = useMemo(() => {
@@ -496,10 +500,33 @@ export const BotGamePage: React.FC = () => {
   }
 
   return (
-    <div className="h-[calc(100vh-0px)] max-h-screen flex items-center justify-center p-2 sm:p-4 overflow-y-auto lg:overflow-hidden">
-      <div className="w-full max-w-[1160px] grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+    <div
+      className={
+        focusMode
+          ? 'h-screen w-full flex items-center justify-center gap-4 px-4 py-2 overflow-hidden bg-[#1e1d1a]'
+          : 'h-[calc(100vh-0px)] max-h-screen flex items-center justify-center p-2 sm:p-4 overflow-y-auto lg:overflow-hidden'
+      }
+    >
+      <div
+        className={
+          focusMode
+            ? 'flex items-center justify-center gap-4 w-full h-full'
+            : 'w-full max-w-[1160px] grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch'
+        }
+      >
         {/* === CENTER BOARD STAGE === */}
-        <div className="lg:col-span-7 xl:col-span-8 flex flex-col justify-center gap-1 max-w-[660px] mx-auto w-full">
+        <div
+          className={
+            focusMode
+              ? 'flex flex-col justify-center gap-1 shrink-0'
+              : 'lg:col-span-7 xl:col-span-8 flex flex-col justify-center gap-1 max-w-[660px] mx-auto w-full'
+          }
+          style={
+            focusMode
+              ? { width: 'min(calc(100vh - 116px), calc(100vw - 390px))' }
+              : undefined
+          }
+        >
           <PlayerBar
             name={bot.name}
             rating={bot.rating}
@@ -542,9 +569,22 @@ export const BotGamePage: React.FC = () => {
         </div>
 
         {/* === RIGHT "PLAY COACH" PANEL (EXACT DUAL-BUBBLE UX) === */}
-        <div className="lg:col-span-5 xl:col-span-4 bg-[#262522] border border-white/10 rounded-xl shadow-2xl flex flex-col overflow-hidden h-[560px] lg:h-[675px]">
+        <div
+          className={
+            focusMode
+              ? 'w-[330px] shrink-0 bg-[#262522] border border-white/10 rounded-xl shadow-2xl flex flex-col overflow-hidden h-[calc(100vh-24px)]'
+              : 'lg:col-span-5 xl:col-span-4 bg-[#262522] border border-white/10 rounded-xl shadow-2xl flex flex-col overflow-hidden h-[560px] lg:h-[675px]'
+          }
+        >
           {/* Clean Centered Header */}
           <div className="relative h-12 px-4 flex items-center justify-center bg-[#21201d] border-b border-white/10 shrink-0">
+            <button
+              onClick={toggleFocusMode}
+              className="absolute left-3 p-1.5 rounded-lg hover:bg-white/10 text-[#989795] hover:text-white transition-colors"
+              title={focusMode ? 'Exit Focus Mode' : 'Enter Focus Mode'}
+            >
+              {focusMode ? <Minimize2 className="w-4 h-4 text-[#81b64c]" /> : <Maximize2 className="w-4 h-4" />}
+            </button>
             <h2 className="font-extrabold text-[15px] text-white tracking-tight">
               {bot.tier === 'coach' || mode === 'coach' ? 'Play Coach' : `Play ${bot.name}`}
             </h2>
@@ -562,14 +602,14 @@ export const BotGamePage: React.FC = () => {
             <BotAvatar bot={bot} size="lg" className="rounded-lg shadow-lg" />
             <div className="flex-1 min-w-0 space-y-2">
               {/* Top Bubble: Bot / Coach Reaction */}
-              <div className="relative bg-white text-[#262421] rounded-lg px-3 py-2 shadow-md">
+              <div key={botBubble} className="relative bg-white text-[#262421] rounded-lg px-3 py-2 shadow-md animate-bubble-in">
                 <div className="absolute -left-1.5 top-3 w-3 h-3 bg-white rotate-45" />
                 <p className="relative text-[12.5px] font-semibold leading-snug">{botBubble}</p>
               </div>
 
               {/* Bottom Bubble: Live Move Feedback */}
               {feedbackBubble && (
-                <div className="bg-white text-[#262421] rounded-lg px-3 py-2 shadow-md animate-fade-in">
+                <div key={feedbackBubble} className="bg-white text-[#262421] rounded-lg px-3 py-2 shadow-md animate-bubble-in">
                   <div className="flex items-start gap-2">
                     {feedbackClass && showBadges && (
                       <ClassificationBadge classification={feedbackClass} size="sm" className="mt-0.5" />

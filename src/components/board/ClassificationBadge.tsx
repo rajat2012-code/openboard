@@ -4,7 +4,7 @@ import { CLASSIFICATION_META } from '../../data/themes';
 
 interface Props {
   classification: MoveClassification;
-  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+  size?: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | 'fill';
   className?: string;
 }
 
@@ -28,10 +28,12 @@ export const ClassificationBadge: React.FC<Props> = ({
 }) => {
   const meta = CLASSIFICATION_META[classification];
   const dims =
-    size === 'xs'
+    size === 'fill'
+      ? 'w-full h-full'
+      : size === 'xs'
       ? 'w-[18px] h-[18px]'
       : size === 'sm'
-      ? 'w-5 h-5'
+      ? 'w-[22px] h-[22px]'
       : size === 'lg'
       ? 'w-8 h-8'
       : size === 'xl'
@@ -39,18 +41,22 @@ export const ClassificationBadge: React.FC<Props> = ({
       : 'w-6 h-6';
 
   const iconDims =
-    size === 'xs'
+    size === 'fill'
+      ? 'w-[60%] h-[60%]'
+      : size === 'xs'
       ? 'w-[11px] h-[11px]'
       : size === 'sm'
-      ? 'w-3 h-3'
+      ? 'w-[13px] h-[13px]'
       : size === 'lg'
-      ? 'w-5 h-5'
+      ? 'w-[18px] h-[18px]'
       : size === 'xl'
       ? 'w-6 h-6'
       : 'w-3.5 h-3.5';
 
   const textSize =
-    size === 'xs'
+    size === 'fill'
+      ? 'text-[clamp(11px,1.45vw,16px)]'
+      : size === 'xs'
       ? 'text-[9px]'
       : size === 'sm'
       ? 'text-[10px]'

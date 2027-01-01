@@ -44,6 +44,9 @@ interface AppContextValue {
   notify: (message: string, type?: Toast['type']) => void;
   toasts: Toast[];
   dismissToast: (id: string) => void;
+  focusMode: boolean;
+  setFocusMode: (v: boolean) => void;
+  toggleFocusMode: () => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -58,6 +61,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [savedGames, setSavedGames] = useState<SavedGame[]>([]);
   const [connectModalOpen, setConnectModalOpen] = useState(false);
   const [toasts, setToasts] = useState<Toast[]>([]);
+  const [focusMode, setFocusMode] = useState(false);
+  const toggleFocusMode = useCallback(() => setFocusMode((v) => !v), []);
 
   const dismissToast = useCallback((id: string) => {
     setToasts((prev) => prev.filter((t) => t.id !== id));
@@ -188,6 +193,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         notify,
         toasts,
         dismissToast,
+        focusMode,
+        setFocusMode,
+        toggleFocusMode,
       }}
     >
       {children}

@@ -26,6 +26,8 @@ import {
   Eye,
   Zap,
   Award,
+  Maximize2,
+  Minimize2,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { ChessBoard } from '../components/board/ChessBoard';
@@ -53,7 +55,7 @@ const SAMPLE_PGN = `[Event "Evans Gambit Showcase"]
 export const ReviewPage: React.FC = () => {
   const location = useLocation();
   const navState = (location.state as any) || {};
-  const { settings, connectedAccount, savedGames, updateProgress, notify } = useApp();
+  const { settings, connectedAccount, savedGames, updateProgress, notify, focusMode, toggleFocusMode } = useApp();
 
   const coach = BOTS[0]; // Coach Elena persona inside Review speech bubble
 
@@ -449,9 +451,15 @@ export const ReviewPage: React.FC = () => {
   }
 
   return (
-    <div className="max-w-7xl mx-auto p-3 sm:p-5 lg:p-6">
+    <div
+      className={
+        focusMode
+          ? 'h-screen w-full flex flex-col px-4 py-2 overflow-hidden bg-[#1e1d1a]'
+          : 'max-w-7xl mx-auto p-3 sm:p-5 lg:p-6'
+      }
+    >
       {/* Slim Top Context Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 mb-2 shrink-0">
         <div className="flex items-center gap-2.5 flex-wrap">
           <button
             onClick={() => setReview(null)}
@@ -469,21 +477,52 @@ export const ReviewPage: React.FC = () => {
             </span>
           )}
         </div>
-        <button
-          onClick={() => setShowBestArrow((v) => !v)}
-          className={`px-3 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1.5 ${
-            showBestArrow
-              ? 'bg-[#81b64c]/20 border-[#81b64c] text-[#81b64c]'
-              : 'bg-[var(--bg-surface)] border-[var(--border-color)]'
-          }`}
-        >
-          <Eye className="w-3.5 h-3.5" /> Best Arrow
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={toggleFocusMode}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1.5 ${
+              focusMode
+                ? 'bg-[#81b64c]/20 border-[#81b64c] text-[#81b64c]'
+                : 'bg-[var(--bg-surface)] border-[var(--border-color)]'
+            }`}
+            title="Toggle distraction-free Focus Mode"
+          >
+            {focusMode ? <Minimize2 className="w-3.5 h-3.5" /> : <Maximize2 className="w-3.5 h-3.5" />}
+            {focusMode ? 'Exit Focus' : 'Focus'}
+          </button>
+          <button
+            onClick={() => setShowBestArrow((v) => !v)}
+            className={`px-3 py-1.5 rounded-lg text-xs font-bold border flex items-center gap-1.5 ${
+              showBestArrow
+                ? 'bg-[#81b64c]/20 border-[#81b64c] text-[#81b64c]'
+                : 'bg-[var(--bg-surface)] border-[var(--border-color)]'
+            }`}
+          >
+            <Eye className="w-3.5 h-3.5" /> Best Arrow
+          </button>
+        </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+      <div
+        className={
+          focusMode
+            ? 'flex-1 min-h-0 flex items-center justify-center gap-4 w-full'
+            : 'grid grid-cols-1 lg:grid-cols-12 gap-5 items-start'
+        }
+      >
         {/* Board + Eval Bar */}
-        <div className="lg:col-span-7 flex flex-col gap-1 max-w-[660px] mx-auto w-full">
+        <div
+          className={
+            focusMode
+              ? 'flex flex-col gap-1 shrink-0'
+              : 'lg:col-span-7 flex flex-col gap-1 max-w-[660px] mx-auto w-full'
+          }
+          style={
+            focusMode
+              ? { width: 'min(calc(100vh - 152px), calc(100vw - 410px))' }
+              : undefined
+          }
+        >
           <PlayerBar
             name={orientation === 'w' ? review.blackName : review.whiteName}
             rating={orientation === 'w' ? review.blackRating : review.whiteRating}
@@ -528,7 +567,13 @@ export const ReviewPage: React.FC = () => {
         </div>
 
         {/* Authentic Game Review Sidebar Panel */}
-        <div className="lg:col-span-5 bg-[#262522] border border-white/10 rounded-xl shadow-2xl overflow-hidden flex flex-col h-[640px] lg:h-[710px]">
+        <div
+          className={
+            focusMode
+              ? 'w-[355px] shrink-0 bg-[#262522] border border-white/10 rounded-xl shadow-2xl overflow-hidden flex flex-col h-[calc(100vh-70px)]'
+              : 'lg:col-span-5 bg-[#262522] border border-white/10 rounded-xl shadow-2xl overflow-hidden flex flex-col h-[640px] lg:h-[710px]'
+          }
+        >
           {/* Header Tabs */}
           <div className="grid grid-cols-3 bg-[#21201d] border-b border-white/10 text-xs font-extrabold">
             {[
